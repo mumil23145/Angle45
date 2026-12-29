@@ -9,8 +9,8 @@ android {
         applicationId = "com.mumil23145.angle45"
         minSdk = 23
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -21,6 +21,7 @@ android {
     }
 }
 dependencies {
+    implementation("androidx.activity:activity-ktx:1.10.0")
     val cameraXVersion = "1.4.2"
     implementation("androidx.camera:camera-core:$cameraXVersion")
     implementation("androidx.camera:camera-camera2:$cameraXVersion")
