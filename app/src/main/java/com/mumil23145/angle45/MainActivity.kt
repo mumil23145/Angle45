@@ -31,6 +31,7 @@ import androidx.core.content.ContextCompat
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.abs
 
 /**
  * Gravity inclinometer. The phone is held upright with its screen facing the user.
@@ -43,8 +44,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var accelerometer: Sensor? = null
     private lateinit var locationManager: LocationManager
     private var measuringDistance = false
-    private var lastLocation: Location? = null
+    private var startLocation: Location? = null
     private var measuredMeters = 0.0
+    private val gpsSamples = ArrayDeque<Location>()
+    private val startSamples = mutableListOf<Location>()
+    private var capturingStart = false
     private lateinit var distanceText: TextView
     private lateinit var gauge: PlumbGaugeView
     private lateinit var angleText: TextView
@@ -62,22 +66,32 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
     private val gpsListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
-            if (!measuringDistance) return
-            if (location.accuracy > 15f) {
-                stateText.text = String.format(Locale.US, "إشارة GPS ضعيفة (±%.0f m)", location.accuracy)
+            if (!measuringDistance || location.accuracy > 10f) {
+                if (measuringDistance) stateText.text = String.format(Locale.US, "انتظر إشارة GPS أدق (±%.0f m)", location.accuracy)
                 return
             }
-            val previous = lastLocation
-            if (previous != null) {
-                val segment = previous.distanceTo(location).toDouble()
-                if (segment in 1.5..30.0) measuredMeters += segment
+            gpsSamples.addLast(location)
+            while (gpsSamples.size > 5) gpsSamples.removeFirst()
+            if (capturingStart) {
+                startSamples.add(location)
+                if (startSamples.size >= 5) {
+                    startLocation = averageLocations(startSamples)
+                    capturingStart = false
+                    startSamples.clear()
+                    stateText.text = "تم تثبيت نقطة البداية — امشِ إلى قاعدة المبنى"
+                } else {
+                    stateText.text = "ثبّت الهاتف وانتظر تثبيت نقطة البداية..."
+                }
+                return
             }
-            lastLocation = location
-            updateDistanceDisplay(location.accuracy)
+            val start = startLocation ?: return
+            val current = averageLocations(gpsSamples.toList())
+            measuredMeters = start.distanceTo(current).toDouble()
+            updateDistanceDisplay(current.accuracy)
         }
         @Deprecated("Deprecated in Android")
         override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
-        override fun onProviderEnabled(provider: String) { stateText.text = "GPS يعمل — ابدأ المشي" }
+        override fun onProviderEnabled(provider: String) { stateText.text = "GPS يعمل — ثبّت نقطة البداية" }
         override fun onProviderDisabled(provider: String) { stateText.text = "فعّل GPS لقياس المسافة" }
     }
 
@@ -154,7 +168,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         root.addView(distanceText)
         root.addView(Button(this).apply {
-            text = "بدء قياس المسافة"
+            text = "تحديد نقطة البداية"
             setOnClickListener {
                 val fine = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
                 val coarse = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -163,7 +177,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             }
         })
         root.addView(Button(this).apply {
-            text = "إنهاء القياس"
+            text = "تثبيت نقطة النهاية"
             setOnClickListener { stopGpsMeasurement() }
         })
         setContentView(root)
@@ -249,12 +263,15 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             return
         }
         measuredMeters = 0.0
-        lastLocation = null
+        startLocation = null
+        gpsSamples.clear()
+        startSamples.clear()
+        capturingStart = true
         measuringDistance = true
         updateDistanceDisplay(null)
         try {
-            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, gpsListener)
-            stateText.text = "بانتظار GPS — ابدأ المشي عند ظهور الدقة"
+            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0.5f, gpsListener)
+            stateText.text = "قف ثابتاً وانتظر تثبيت نقطة البداية"
         } catch (_: SecurityException) {
             measuringDistance = false
             stateText.text = "تعذر الوصول إلى GPS"
@@ -266,13 +283,23 @@ class MainActivity : ComponentActivity(), SensorEventListener {
 
     private fun stopGpsMeasurement() {
         measuringDistance = false
+        capturingStart = false
         runCatching { locationManager.removeUpdates(gpsListener) }
-        stateText.text = "انتهى القياس"
+        stateText.text = if (startLocation == null) "لم تثبت نقطة البداية" else "تم تثبيت المسافة المستقيمة"
+    }
+
+    private fun averageLocations(samples: List<Location>): Location {
+        val first = samples.first()
+        val result = Location(first)
+        result.latitude = samples.map { it.latitude }.average()
+        result.longitude = samples.map { it.longitude }.average()
+        result.accuracy = samples.map { it.accuracy.toDouble() }.average().toFloat()
+        return result
     }
 
     private fun updateDistanceDisplay(accuracy: Float?) {
         if (!::distanceText.isInitialized) return
-        distanceText.text = String.format(Locale.US, "المسافة: %.1f m", measuredMeters) +
+        distanceText.text = String.format(Locale.US, "المسافة المستقيمة: %.1f m", measuredMeters) +
             (accuracy?.let { String.format(Locale.US, "  |  دقة GPS ±%.0f m", it) } ?: "")
     }
 
