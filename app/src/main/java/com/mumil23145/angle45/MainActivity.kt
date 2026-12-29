@@ -1,6 +1,8 @@
 package com.mumil23145.angle45
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -16,10 +18,13 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.Gravity
 import android.view.View
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import java.util.Locale
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -33,6 +38,12 @@ class MainActivity : Activity(), SensorEventListener {
     private lateinit var sensorManager: SensorManager
     private var gravitySensor: Sensor? = null
     private var accelerometer: Sensor? = null
+    private var stepDetector: Sensor? = null
+    private var stepCount = 0
+    private var strideLengthMeters = 0.75
+    private var measuringDistance = false
+    private lateinit var stepsText: TextView
+    private lateinit var distanceText: TextView
     private lateinit var gauge: PlumbGaugeView
     private lateinit var angleText: TextView
     private lateinit var stateText: TextView
@@ -42,12 +53,16 @@ class MainActivity : Activity(), SensorEventListener {
     private var alarmActive = false
     private var tone: ToneGenerator? = null
     private var vibrator: Vibrator? = null
+    private val activityPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startStepMeasurement() else stateText.text = "يلزم إذن النشاط لاستخدام عداد الخطوات"
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
         gravitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
         accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        stepDetector = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
         // Alert services are initialized defensively; sensor updates must never crash the activity.
         tone = runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70) }.getOrNull()
         vibrator = runCatching {
@@ -106,6 +121,36 @@ class MainActivity : Activity(), SensorEventListener {
             setTextColor(Color.rgb(80, 220, 160))
             gravity = Gravity.CENTER
         })
+        stepsText = TextView(this).apply {
+            text = "الخطوات: 0"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 2)
+        }
+        distanceText = TextView(this).apply {
+            text = "المسافة: 0.00 m"
+            textSize = 18f
+            setTextColor(Color.rgb(80, 220, 160))
+            gravity = Gravity.CENTER
+        }
+        root.addView(stepsText)
+        root.addView(distanceText)
+        root.addView(TextView(this).apply {
+            text = "طول الخطوة الافتراضي: 0.75 m"
+            textSize = 13f
+            setTextColor(Color.rgb(180, 200, 220))
+            gravity = Gravity.CENTER
+        })
+        root.addView(Button(this).apply {
+            text = "ابدأ قياس المسافة / تصفير الخطوات"
+            setOnClickListener {
+                if (android.os.Build.VERSION.SDK_INT >= 29 &&
+                    ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) {
+                    activityPermission.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                } else startStepMeasurement()
+            }
+        })
         setContentView(root)
     }
 
@@ -113,6 +158,9 @@ class MainActivity : Activity(), SensorEventListener {
         super.onResume()
         val sensor = gravitySensor ?: accelerometer
         sensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+        if (measuringDistance && stepDetector != null && hasActivityPermission()) {
+            sensorManager.registerListener(this, stepDetector, SensorManager.SENSOR_DELAY_NORMAL)
+        }
     }
 
     override fun onPause() {
@@ -127,6 +175,13 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onSensorChanged(event: SensorEvent) {
+        if (event.sensor.type == Sensor.TYPE_STEP_DETECTOR) {
+            if (measuringDistance) {
+                stepCount += 1
+                updateDistanceDisplay()
+            }
+            return
+        }
         if (event.sensor.type != Sensor.TYPE_GRAVITY &&
             event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
 
@@ -151,18 +206,18 @@ class MainActivity : Activity(), SensorEventListener {
         // Tilting the top edge forward produces negative gravityZ on the device axis.
         // Keep the sign so a backward tilt cannot be mistaken for the requested forward tilt.
         val signedAngle = Math.toDegrees(
-            atan2(-gravityZ.toDouble(), kotlin.math.abs(gravityY).toDouble())
+            atan2(gravityZ.toDouble(), kotlin.math.abs(gravityY).toDouble())
         ).coerceIn(-90.0, 90.0)
         val forwardAngle = signedAngle.coerceAtLeast(0.0)
         angleText.text = String.format(Locale.US, "%.1f°", kotlin.math.abs(signedAngle))
         gauge.setAngle(signedAngle.toFloat())
         stateText.text = when {
-            signedAngle >= 44.2 && signedAngle <= 45.8 -> "وصلت إلى 45°"
+            signedAngle >= 44.5 -> "وصلت إلى 45°"
             signedAngle < -1.0 -> "الهاتف مائل إلى الخلف — أمله إلى الأمام"
             else -> "ميل الهاتف إلى الأمام"
         }
 
-        val inTarget = forwardAngle >= 44.2 && forwardAngle <= 45.8
+        val inTarget = forwardAngle >= 44.5
         if (inTarget && !alarmActive) {
             alarmActive = true
             runCatching { tone?.startTone(ToneGenerator.TONE_PROP_ACK, 350) }
@@ -176,9 +231,32 @@ class MainActivity : Activity(), SensorEventListener {
                     }
                 }
             }
-        } else if (!inTarget) {
+        } else if (forwardAngle < 42.0) {
             alarmActive = false
         }
+    }
+
+    private fun hasActivityPermission(): Boolean =
+        android.os.Build.VERSION.SDK_INT < 29 ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
+
+    private fun startStepMeasurement() {
+        stepCount = 0
+        measuringDistance = true
+        updateDistanceDisplay()
+        if (stepDetector != null) {
+            sensorManager.registerListener(this, stepDetector, SensorManager.SENSOR_DELAY_NORMAL)
+            stateText.text = "عداد الخطوات يعمل — امشِ إلى قاعدة المبنى"
+        } else {
+            stateText.text = "مستشعر عداد الخطوات غير متوفر في هذا الهاتف"
+        }
+    }
+
+    private fun updateDistanceDisplay() {
+        if (!::stepsText.isInitialized) return
+        val distance = stepCount * strideLengthMeters
+        stepsText.text = "الخطوات: $stepCount"
+        distanceText.text = String.format(Locale.US, "المسافة: %.2f m", distance)
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
