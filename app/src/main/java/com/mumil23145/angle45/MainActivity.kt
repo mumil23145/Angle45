@@ -147,14 +147,22 @@ class MainActivity : Activity(), SensorEventListener {
             gravityZ = z
         }
 
-        // 0° is upright; positive magnitude is the forward-tilt amount.
-        val signed = Math.toDegrees(atan2(gravityZ.toDouble(), gravityY.toDouble()))
-        val angle = kotlin.math.abs(signed).coerceAtMost(90.0)
-        angleText.text = String.format(Locale.US, "%.1f°", angle)
-        gauge.setAngle(angle.toFloat())
-        stateText.text = if (angle >= 44.2 && angle <= 45.8) "وصلت إلى 45°" else "ميل الهاتف إلى الأمام"
+        // In portrait with the screen facing the user, upright is |gravityY| ~= g.
+        // Tilting the top edge forward produces negative gravityZ on the device axis.
+        // Keep the sign so a backward tilt cannot be mistaken for the requested forward tilt.
+        val signedAngle = Math.toDegrees(
+            atan2(-gravityZ.toDouble(), kotlin.math.abs(gravityY).toDouble())
+        ).coerceIn(-90.0, 90.0)
+        val forwardAngle = signedAngle.coerceAtLeast(0.0)
+        angleText.text = String.format(Locale.US, "%.1f°", kotlin.math.abs(signedAngle))
+        gauge.setAngle(signedAngle.toFloat())
+        stateText.text = when {
+            signedAngle >= 44.2 && signedAngle <= 45.8 -> "وصلت إلى 45°"
+            signedAngle < -1.0 -> "الهاتف مائل إلى الخلف — أمله إلى الأمام"
+            else -> "ميل الهاتف إلى الأمام"
+        }
 
-        val inTarget = angle >= 44.2 && angle <= 45.8
+        val inTarget = forwardAngle >= 44.2 && forwardAngle <= 45.8
         if (inTarget && !alarmActive) {
             alarmActive = true
             runCatching { tone?.startTone(ToneGenerator.TONE_PROP_ACK, 350) }
