@@ -16,6 +16,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
@@ -25,7 +26,7 @@ import androidx.core.content.ContextCompat
 import java.util.Locale
 
 /** M2: local camera preview and fixed reticle; angle remains diagnostic until calibration. */
-class MainActivity : Activity(), SensorEventListener {
+class MainActivity : ComponentActivity(), SensorEventListener {
     private lateinit var sensorManager: SensorManager
     private var rotationVector: Sensor? = null
     private lateinit var statusText: TextView
@@ -36,7 +37,8 @@ class MainActivity : Activity(), SensorEventListener {
     private val cameraPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) startCamera() else statusText.text = "Camera permission denied. Allow camera access to use the preview."
+        if (granted) startCamera()
+        else statusText.text = "Camera permission denied. Allow camera access to use the preview."
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -155,8 +157,7 @@ class MainActivity : Activity(), SensorEventListener {
             super.onDraw(canvas)
             val cx = width / 2f
             val cy = height / 2f
-            val radius = 24f
-            canvas.drawCircle(cx, cy, radius, paint)
+            canvas.drawCircle(cx, cy, 24f, paint)
             canvas.drawLine(cx - 42f, cy, cx - 12f, cy, paint)
             canvas.drawLine(cx + 12f, cy, cx + 42f, cy, paint)
             canvas.drawLine(cx, cy - 42f, cx, cy - 12f, paint)
