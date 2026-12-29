@@ -1,7 +1,7 @@
 package com.mumil23145.angle45
 
 import android.Manifest
-import android.app.Activity
+import androidx.activity.ComponentActivity
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
@@ -34,7 +34,7 @@ import kotlin.math.sin
  * The displayed plumb line is the gravity vector projected onto the phone's
  * vertical/forward plane (device Y/Z axes).
  */
-class MainActivity : Activity(), SensorEventListener {
+class MainActivity : ComponentActivity(), SensorEventListener {
     private lateinit var sensorManager: SensorManager
     private var gravitySensor: Sensor? = null
     private var accelerometer: Sensor? = null
