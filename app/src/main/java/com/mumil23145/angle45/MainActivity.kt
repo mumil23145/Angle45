@@ -1,8 +1,6 @@
 package com.mumil23145.angle45
 
-import android.Manifest
 import android.app.Activity
-import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -10,120 +8,108 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.activity.ComponentActivity
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
-import androidx.core.content.ContextCompat
 import java.util.Locale
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 
-/** M2: local camera preview and fixed reticle; angle remains diagnostic until calibration. */
-class MainActivity : ComponentActivity(), SensorEventListener {
+/**
+ * Gravity inclinometer. The phone is held upright with its screen facing the user.
+ * The displayed plumb line is the gravity vector projected onto the phone's
+ * vertical/forward plane (device Y/Z axes).
+ */
+class MainActivity : Activity(), SensorEventListener {
     private lateinit var sensorManager: SensorManager
-    private var rotationVector: Sensor? = null
-    private lateinit var statusText: TextView
-    private lateinit var pitchText: TextView
-    private lateinit var rollText: TextView
-    private lateinit var previewView: PreviewView
-
-    private val cameraPermission = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) startCamera()
-        else statusText.text = "Camera permission denied. Allow camera access to use the preview."
-    }
+    private var gravitySensor: Sensor? = null
+    private var accelerometer: Sensor? = null
+    private lateinit var gauge: PlumbGaugeView
+    private lateinit var angleText: TextView
+    private lateinit var stateText: TextView
+    private var gravityY = SensorManager.GRAVITY_EARTH
+    private var gravityZ = 0f
+    private var filtered = false
+    private var alarmActive = false
+    private var tone: ToneGenerator? = null
+    private var vibrator: Vibrator? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
-        rotationVector = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-
-        val root = FrameLayout(this)
-        previewView = PreviewView(this).apply {
-            scaleType = PreviewView.ScaleType.FILL_CENTER
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        gravitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
+        vibrator = if (android.os.Build.VERSION.SDK_INT >= 31) {
+            (getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(VIBRATOR_SERVICE) as Vibrator
         }
-        root.addView(previewView, FrameLayout.LayoutParams(-1, -1))
-        root.addView(ReticleView(this), FrameLayout.LayoutParams(-1, -1))
 
-        val panel = LinearLayout(this).apply {
+        window.statusBarColor = Color.rgb(12, 18, 28)
+        window.navigationBarColor = Color.rgb(12, 18, 28)
+        window.decorView.systemUiVisibility = 0
+
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(20, 18, 20, 18)
-            setBackgroundColor(0x99000000.toInt())
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(22, 24, 22, 20)
+            setBackgroundColor(Color.rgb(12, 18, 28))
         }
-        statusText = TextView(this).apply {
-            text = "Starting camera…"
-            textSize = 15f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-        }
-        pitchText = valueText("Pitch: --°")
-        rollText = valueText("Roll: --°")
-        panel.addView(statusText)
-        panel.addView(pitchText)
-        panel.addView(rollText)
-        panel.addView(TextView(this).apply {
-            text = "Aim the center reticle at the building edge. Camera preview is on-device; angle calibration is not yet enabled."
-            textSize = 13f
-            setTextColor(Color.WHITE)
+        root.addView(TextView(this).apply {
+            text = "ANGLE45"
+            textSize = 18f
+            letterSpacing = 0.18f
+            setTextColor(Color.rgb(180, 200, 220))
             gravity = Gravity.CENTER
         })
-        val panelParams = FrameLayout.LayoutParams(-1, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
-        panelParams.setMargins(16, 16, 16, 24)
-        root.addView(panel, panelParams)
-        setContentView(root)
-
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-            startCamera()
-        } else {
-            cameraPermission.launch(Manifest.permission.CAMERA)
+        angleText = TextView(this).apply {
+            text = "0.0°"
+            textSize = 54f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 0)
         }
-    }
-
-    private fun valueText(initial: String) = TextView(this).apply {
-        text = initial
-        textSize = 20f
-        setTextColor(Color.WHITE)
-        gravity = Gravity.CENTER
-        setPadding(0, 6, 0, 6)
-    }
-
-    private fun startCamera() {
-        statusText.text = "Opening back camera…"
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
-        cameraProviderFuture.addListener({
-            try {
-                val cameraProvider = cameraProviderFuture.get()
-                val preview = Preview.Builder().build().also {
-                    it.setSurfaceProvider(previewView.surfaceProvider)
-                }
-                cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(
-                    this,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
-                    preview
-                )
-                statusText.text = "Camera ready • Center reticle active"
-            } catch (exception: Exception) {
-                statusText.text = "Unable to start camera: ${exception.localizedMessage ?: "unknown error"}"
-            }
-        }, ContextCompat.getMainExecutor(this))
+        root.addView(angleText)
+        stateText = TextView(this).apply {
+            text = "ميل الهاتف إلى الأمام"
+            textSize = 16f
+            setTextColor(Color.rgb(180, 200, 220))
+            gravity = Gravity.CENTER
+        }
+        root.addView(stateText)
+        gauge = PlumbGaugeView()
+        root.addView(gauge, LinearLayout.LayoutParams(-1, 0, 1f))
+        root.addView(TextView(this).apply {
+            text = "أمسك الهاتف عمودياً والشاشة باتجاهك، ثم أمل الحافة العلوية إلى الأمام حتى تصل الكرة إلى 45°."
+            textSize = 14f
+            setTextColor(Color.rgb(205, 215, 225))
+            gravity = Gravity.CENTER
+            setPadding(4, 12, 4, 10)
+        })
+        root.addView(TextView(this).apply {
+            text = "الهدف: 45°"
+            textSize = 18f
+            setTextColor(Color.rgb(80, 220, 160))
+            gravity = Gravity.CENTER
+        })
+        setContentView(root)
     }
 
     override fun onResume() {
         super.onResume()
-        rotationVector?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
-        }
+        val sensor = gravitySensor ?: accelerometer
+        sensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
     }
 
     override fun onPause() {
@@ -131,37 +117,128 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         super.onPause()
     }
 
+    override fun onDestroy() {
+        tone?.release()
+        tone = null
+        super.onDestroy()
+    }
+
     override fun onSensorChanged(event: SensorEvent) {
-        if (event.sensor.type != Sensor.TYPE_ROTATION_VECTOR) return
-        val matrix = FloatArray(9)
-        val orientation = FloatArray(3)
-        SensorManager.getRotationMatrixFromVector(matrix, event.values)
-        SensorManager.getOrientation(matrix, orientation)
-        val pitch = Math.toDegrees(orientation[1].toDouble())
-        val roll = Math.toDegrees(orientation[2].toDouble())
-        pitchText.text = String.format(Locale.US, "Pitch: %.1f°", pitch)
-        rollText.text = String.format(Locale.US, "Roll: %.1f°", roll)
+        if (event.sensor.type != Sensor.TYPE_GRAVITY &&
+            event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
+
+        val y = event.values[1]
+        val z = event.values[2]
+        if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+            // Low-pass filter removes most hand movement and linear acceleration.
+            if (!filtered) {
+                gravityY = y
+                gravityZ = z
+                filtered = true
+            } else {
+                gravityY = 0.88f * gravityY + 0.12f * y
+                gravityZ = 0.88f * gravityZ + 0.12f * z
+            }
+        } else {
+            gravityY = y
+            gravityZ = z
+        }
+
+        // 0° is upright; positive magnitude is the forward-tilt amount.
+        val signed = Math.toDegrees(atan2(gravityZ.toDouble(), gravityY.toDouble()))
+        val angle = kotlin.math.abs(signed).coerceAtMost(90.0)
+        angleText.text = String.format(Locale.US, "%.1f°", angle)
+        gauge.setAngle(angle.toFloat())
+        stateText.text = if (angle >= 44.2 && angle <= 45.8) "وصلت إلى 45°" else "ميل الهاتف إلى الأمام"
+
+        val inTarget = angle >= 44.2 && angle <= 45.8
+        if (inTarget && !alarmActive) {
+            alarmActive = true
+            tone?.startTone(ToneGenerator.TONE_PROP_ACK, 350)
+            vibrator?.let {
+                if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    it.vibrate(VibrationEffect.createOneShot(220, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    it.vibrate(220)
+                }
+            }
+        } else if (!inTarget) {
+            alarmActive = false
+        }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    private class ReticleView(activity: Activity) : View(activity) {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private inner class PlumbGaugeView : View(this@MainActivity) {
+        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
+            strokeWidth = 3f
             style = Paint.Style.STROKE
-            strokeWidth = 3.5f
-            setShadowLayer(5f, 0f, 0f, Color.BLACK)
+        }
+        private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(155, 175, 195)
+            strokeWidth = 2f
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(205, 215, 225)
+            textSize = 28f
+            textAlign = Paint.Align.CENTER
+        }
+        private val stringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(70, 220, 165)
+            strokeWidth = 5f
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val ballPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(245, 75, 85)
+            style = Paint.Style.FILL
+        }
+        private val pivotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        private var angle = 0f
+
+        fun setAngle(value: Float) {
+            angle = value
+            invalidate()
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val cx = width / 2f
-            val cy = height / 2f
-            canvas.drawCircle(cx, cy, 24f, paint)
-            canvas.drawLine(cx - 42f, cy, cx - 12f, cy, paint)
-            canvas.drawLine(cx + 12f, cy, cx + 42f, cy, paint)
-            canvas.drawLine(cx, cy - 42f, cx, cy - 12f, paint)
-            canvas.drawLine(cx, cy + 12f, cx, cy + 42f, paint)
+            val pivotY = height * 0.30f
+            val radius = (width * 0.40f).coerceAtMost(height * 0.48f)
+            val arc = android.graphics.RectF(cx - radius, pivotY, cx + radius, pivotY + radius * 2f)
+            canvas.drawArc(arc, 180f, 180f, false, linePaint)
+
+            // Semicircular scale: 0° at bottom centre, 90° at either end.
+            for (degree in 0..90 step 5) {
+                val a = Math.toRadians(degree.toDouble())
+                for (sign in listOf(-1.0, 1.0)) {
+                    val xUnit = sign * sin(a)
+                    val yUnit = cos(a)
+                    val outerX = cx + (radius * xUnit).toFloat()
+                    val outerY = pivotY + (radius * yUnit).toFloat()
+                    val innerR = if (degree % 15 == 0) radius - 22f else radius - 12f
+                    val innerX = cx + (innerR * xUnit).toFloat()
+                    val innerY = pivotY + (innerR * yUnit).toFloat()
+                    canvas.drawLine(outerX, outerY, innerX, innerY, tickPaint)
+                }
+            }
+            canvas.drawText("0°", cx, pivotY + radius + 42f, textPaint)
+            canvas.drawText("45°", cx + radius * 0.76f, pivotY + radius * 0.76f + 48f, textPaint)
+            canvas.drawText("90°", cx + radius + 12f, pivotY + 12f, textPaint)
+            canvas.drawText("45°", cx - radius * 0.76f, pivotY + radius * 0.76f + 48f, textPaint)
+
+            val a = Math.toRadians(angle.toDouble())
+            val ballX = cx + (radius * 0.84f * sin(a)).toFloat()
+            val ballY = pivotY + (radius * 0.84f * cos(a)).toFloat()
+            canvas.drawLine(cx, pivotY, ballX, ballY, stringPaint)
+            canvas.drawCircle(cx, pivotY, 9f, pivotPaint)
+            canvas.drawCircle(ballX, ballY, 19f, ballPaint)
+            canvas.drawCircle(ballX - 5f, ballY - 6f, 5f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x88FFFFFF.toInt() })
         }
     }
 }
