@@ -48,13 +48,16 @@ class MainActivity : Activity(), SensorEventListener {
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
         gravitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
         accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        tone = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
-        vibrator = if (android.os.Build.VERSION.SDK_INT >= 31) {
-            (getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            getSystemService(VIBRATOR_SERVICE) as Vibrator
-        }
+        // Alert services are initialized defensively; sensor updates must never crash the activity.
+        tone = runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70) }.getOrNull()
+        vibrator = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                (getSystemService(VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(VIBRATOR_SERVICE) as? Vibrator
+            }
+        }.getOrNull()
 
         window.statusBarColor = Color.rgb(12, 18, 28)
         window.navigationBarColor = Color.rgb(12, 18, 28)
@@ -154,13 +157,15 @@ class MainActivity : Activity(), SensorEventListener {
         val inTarget = angle >= 44.2 && angle <= 45.8
         if (inTarget && !alarmActive) {
             alarmActive = true
-            tone?.startTone(ToneGenerator.TONE_PROP_ACK, 350)
-            vibrator?.let {
-                if (android.os.Build.VERSION.SDK_INT >= 26) {
-                    it.vibrate(VibrationEffect.createOneShot(220, VibrationEffect.DEFAULT_AMPLITUDE))
-                } else {
-                    @Suppress("DEPRECATION")
-                    it.vibrate(220)
+            runCatching { tone?.startTone(ToneGenerator.TONE_PROP_ACK, 350) }
+            runCatching {
+                vibrator?.let {
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        it.vibrate(VibrationEffect.createOneShot(220, VibrationEffect.DEFAULT_AMPLITUDE))
+                    } else {
+                        @Suppress("DEPRECATION")
+                        it.vibrate(220)
+                    }
                 }
             }
         } else if (!inTarget) {
