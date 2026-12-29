@@ -136,12 +136,37 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
         root.addView(stepsText)
         root.addView(distanceText)
-        root.addView(TextView(this).apply {
-            text = "طول الخطوة الافتراضي: 0.75 m"
+        val strideText = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.rgb(180, 200, 220))
             gravity = Gravity.CENTER
+        }
+        fun refreshStrideText() {
+            strideText.text = String.format(Locale.US, "طول الخطوة: %.2f m", strideLengthMeters)
+        }
+        refreshStrideText()
+        root.addView(strideText)
+        val strideButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        strideButtons.addView(Button(this).apply {
+            text = "− 5 cm"
+            setOnClickListener {
+                strideLengthMeters = (strideLengthMeters - 0.05).coerceAtLeast(0.30)
+                refreshStrideText()
+                updateDistanceDisplay()
+            }
         })
+        strideButtons.addView(Button(this).apply {
+            text = "+ 5 cm"
+            setOnClickListener {
+                strideLengthMeters = (strideLengthMeters + 0.05).coerceAtMost(1.20)
+                refreshStrideText()
+                updateDistanceDisplay()
+            }
+        })
+        root.addView(strideButtons)
         root.addView(Button(this).apply {
             text = "ابدأ قياس المسافة / تصفير الخطوات"
             setOnClickListener {
