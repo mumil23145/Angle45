@@ -3,6 +3,9 @@ package com.mumil23145.angle45
 import android.Manifest
 import androidx.activity.ComponentActivity
 import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -38,11 +41,10 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private lateinit var sensorManager: SensorManager
     private var gravitySensor: Sensor? = null
     private var accelerometer: Sensor? = null
-    private var stepDetector: Sensor? = null
-    private var stepCount = 0
-    private var strideLengthMeters = 0.75
+    private lateinit var locationManager: LocationManager
     private var measuringDistance = false
-    private lateinit var stepsText: TextView
+    private var lastLocation: Location? = null
+    private var measuredMeters = 0.0
     private lateinit var distanceText: TextView
     private lateinit var gauge: PlumbGaugeView
     private lateinit var angleText: TextView
@@ -53,8 +55,30 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     private var alarmActive = false
     private var tone: ToneGenerator? = null
     private var vibrator: Vibrator? = null
-    private val activityPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startStepMeasurement() else stateText.text = "يلزم إذن النشاط لاستخدام عداد الخطوات"
+    private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result[Manifest.permission.ACCESS_FINE_LOCATION] == true || result[Manifest.permission.ACCESS_COARSE_LOCATION] == true) {
+            startGpsMeasurement()
+        } else stateText.text = "يلزم السماح بالموقع لقياس المسافة"
+    }
+    private val gpsListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            if (!measuringDistance) return
+            if (location.accuracy > 15f) {
+                stateText.text = String.format(Locale.US, "إشارة GPS ضعيفة (±%.0f m)", location.accuracy)
+                return
+            }
+            val previous = lastLocation
+            if (previous != null) {
+                val segment = previous.distanceTo(location).toDouble()
+                if (segment in 1.5..30.0) measuredMeters += segment
+            }
+            lastLocation = location
+            updateDistanceDisplay(location.accuracy)
+        }
+        @Deprecated("Deprecated in Android")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+        override fun onProviderEnabled(provider: String) { stateText.text = "GPS يعمل — ابدأ المشي" }
+        override fun onProviderDisabled(provider: String) { stateText.text = "فعّل GPS لقياس المسافة" }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,7 +86,7 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
         gravitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
         accelerometer = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-        stepDetector = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+        locationManager = getSystemService(LOCATION_SERVICE) as LocationManager
         // Alert services are initialized defensively; sensor updates must never crash the activity.
         tone = runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 70) }.getOrNull()
         vibrator = runCatching {
@@ -121,60 +145,26 @@ class MainActivity : ComponentActivity(), SensorEventListener {
             setTextColor(Color.rgb(80, 220, 160))
             gravity = Gravity.CENTER
         })
-        stepsText = TextView(this).apply {
-            text = "الخطوات: 0"
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 2)
-        }
         distanceText = TextView(this).apply {
-            text = "المسافة: 0.00 m"
-            textSize = 18f
+            text = "المسافة: 0.0 m"
+            textSize = 22f
             setTextColor(Color.rgb(80, 220, 160))
             gravity = Gravity.CENTER
+            setPadding(0, 16, 0, 8)
         }
-        root.addView(stepsText)
         root.addView(distanceText)
-        val strideText = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Color.rgb(180, 200, 220))
-            gravity = Gravity.CENTER
-        }
-        fun refreshStrideText() {
-            strideText.text = String.format(Locale.US, "طول الخطوة: %.2f m", strideLengthMeters)
-        }
-        refreshStrideText()
-        root.addView(strideText)
-        val strideButtons = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        strideButtons.addView(Button(this).apply {
-            text = "− 5 cm"
-            setOnClickListener {
-                strideLengthMeters = (strideLengthMeters - 0.05).coerceAtLeast(0.30)
-                refreshStrideText()
-                updateDistanceDisplay()
-            }
-        })
-        strideButtons.addView(Button(this).apply {
-            text = "+ 5 cm"
-            setOnClickListener {
-                strideLengthMeters = (strideLengthMeters + 0.05).coerceAtMost(1.20)
-                refreshStrideText()
-                updateDistanceDisplay()
-            }
-        })
-        root.addView(strideButtons)
         root.addView(Button(this).apply {
-            text = "ابدأ قياس المسافة / تصفير الخطوات"
+            text = "بدء قياس المسافة"
             setOnClickListener {
-                if (android.os.Build.VERSION.SDK_INT >= 29 &&
-                    ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACTIVITY_RECOGNITION) != PackageManager.PERMISSION_GRANTED) {
-                    activityPermission.launch(Manifest.permission.ACTIVITY_RECOGNITION)
-                } else startStepMeasurement()
+                val fine = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                val coarse = ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                if (fine || coarse) startGpsMeasurement()
+                else locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
             }
+        })
+        root.addView(Button(this).apply {
+            text = "إنهاء القياس"
+            setOnClickListener { stopGpsMeasurement() }
         })
         setContentView(root)
     }
@@ -183,13 +173,11 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         super.onResume()
         val sensor = gravitySensor ?: accelerometer
         sensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-        if (measuringDistance && stepDetector != null && hasActivityPermission()) {
-            sensorManager.registerListener(this, stepDetector, SensorManager.SENSOR_DELAY_NORMAL)
-        }
     }
 
     override fun onPause() {
         sensorManager.unregisterListener(this)
+        if (measuringDistance) runCatching { locationManager.removeUpdates(gpsListener) }
         super.onPause()
     }
 
@@ -200,13 +188,6 @@ class MainActivity : ComponentActivity(), SensorEventListener {
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        if (event.sensor.type == Sensor.TYPE_STEP_DETECTOR) {
-            if (measuringDistance) {
-                stepCount += 1
-                updateDistanceDisplay()
-            }
-            return
-        }
         if (event.sensor.type != Sensor.TYPE_GRAVITY &&
             event.sensor.type != Sensor.TYPE_ACCELEROMETER) return
 
@@ -261,27 +242,38 @@ class MainActivity : ComponentActivity(), SensorEventListener {
         }
     }
 
-    private fun hasActivityPermission(): Boolean =
-        android.os.Build.VERSION.SDK_INT < 29 ||
-            ContextCompat.checkSelfPermission(this, Manifest.permission.ACTIVITY_RECOGNITION) == PackageManager.PERMISSION_GRANTED
-
-    private fun startStepMeasurement() {
-        stepCount = 0
+    private fun startGpsMeasurement() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            stateText.text = "السماح بالموقع مطلوب"
+            return
+        }
+        measuredMeters = 0.0
+        lastLocation = null
         measuringDistance = true
-        updateDistanceDisplay()
-        if (stepDetector != null) {
-            sensorManager.registerListener(this, stepDetector, SensorManager.SENSOR_DELAY_NORMAL)
-            stateText.text = "عداد الخطوات يعمل — امشِ إلى قاعدة المبنى"
-        } else {
-            stateText.text = "مستشعر عداد الخطوات غير متوفر في هذا الهاتف"
+        updateDistanceDisplay(null)
+        try {
+            locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 1f, gpsListener)
+            stateText.text = "بانتظار GPS — ابدأ المشي عند ظهور الدقة"
+        } catch (_: SecurityException) {
+            measuringDistance = false
+            stateText.text = "تعذر الوصول إلى GPS"
+        } catch (_: IllegalArgumentException) {
+            measuringDistance = false
+            stateText.text = "خدمة GPS غير متاحة"
         }
     }
 
-    private fun updateDistanceDisplay() {
-        if (!::stepsText.isInitialized) return
-        val distance = stepCount * strideLengthMeters
-        stepsText.text = "الخطوات: $stepCount"
-        distanceText.text = String.format(Locale.US, "المسافة: %.2f m", distance)
+    private fun stopGpsMeasurement() {
+        measuringDistance = false
+        runCatching { locationManager.removeUpdates(gpsListener) }
+        stateText.text = "انتهى القياس"
+    }
+
+    private fun updateDistanceDisplay(accuracy: Float?) {
+        if (!::distanceText.isInitialized) return
+        distanceText.text = String.format(Locale.US, "المسافة: %.1f m", measuredMeters) +
+            (accuracy?.let { String.format(Locale.US, "  |  دقة GPS ±%.0f m", it) } ?: "")
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
